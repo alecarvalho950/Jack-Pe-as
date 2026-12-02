@@ -16,6 +16,7 @@ let socket;
 // Estado Global do Carrinho e Loja Ativa
 let cart = [];
 let activeStore = null;
+let storeSelectorOpener = null;
 let attributeColorMap = {};
 
 // Números do WhatsApp por filial
@@ -601,11 +602,24 @@ function updateStoreLabel(storeName) {
 function openStoreSelector() {
   const backdrop = document.getElementById("store-selector-backdrop");
   const card = document.getElementById("store-modal-card");
+  const storeButton = document.querySelector('[aria-controls="store-selector-backdrop"]');
   if (!backdrop) return;
+
+  if (backdrop.classList.contains("hidden")) {
+    const activeElement = document.activeElement;
+    storeSelectorOpener = activeElement instanceof HTMLElement && activeElement !== document.body
+      ? activeElement
+      : storeButton;
+  }
+
   backdrop.classList.remove("hidden");
+  backdrop.removeAttribute("inert");
+  backdrop.setAttribute("aria-hidden", "false");
+  if (storeButton) storeButton.setAttribute("aria-expanded", "true");
   setTimeout(() => {
     backdrop.classList.remove("opacity-0");
     if (card) card.classList.remove("scale-95");
+    backdrop.querySelector("button")?.focus({ preventScroll: true });
   }, 10);
   updateStoreBadgesUI();
 }
@@ -613,7 +627,22 @@ function openStoreSelector() {
 function closeStoreSelector() {
   const backdrop = document.getElementById("store-selector-backdrop");
   const card = document.getElementById("store-modal-card");
+  const storeButton = document.querySelector('[aria-controls="store-selector-backdrop"]');
   if (!backdrop) return;
+
+  if (backdrop.contains(document.activeElement)) {
+    const focusTarget = storeSelectorOpener?.isConnected ? storeSelectorOpener : storeButton;
+    if (focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+    } else if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  }
+
+  backdrop.setAttribute("inert", "");
+  backdrop.setAttribute("aria-hidden", "true");
+  if (storeButton) storeButton.setAttribute("aria-expanded", "false");
+  storeSelectorOpener = null;
   backdrop.classList.add("opacity-0");
   if (card) card.classList.add("scale-95");
   setTimeout(() => backdrop.classList.add("hidden"), 300);
@@ -876,8 +905,16 @@ function toggleCategoriesPanel() {
   const isOpen = !panel.classList.contains("-translate-x-full");
 
   if (isOpen) {
-    panel.classList.add("-translate-x-full");
+    if (panel.contains(document.activeElement)) {
+      if (menuButton) {
+        menuButton.focus({ preventScroll: true });
+      } else if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    }
+    panel.setAttribute("inert", "");
     panel.setAttribute("aria-hidden", "true");
+    panel.classList.add("-translate-x-full");
     if (menuButton) menuButton.setAttribute("aria-expanded", "false");
     if (backdrop) {
       backdrop.classList.add("opacity-0");
@@ -887,12 +924,13 @@ function toggleCategoriesPanel() {
   }
 
   renderCategoriesDrawer();
+  panel.removeAttribute("inert");
+  panel.setAttribute("aria-hidden", "false");
   if (backdrop) {
     backdrop.classList.remove("hidden");
     setTimeout(() => backdrop.classList.remove("opacity-0"), 10);
   }
   panel.classList.remove("-translate-x-full");
-  panel.setAttribute("aria-hidden", "false");
   if (menuButton) menuButton.setAttribute("aria-expanded", "true");
 }
 
@@ -1716,17 +1754,31 @@ function getTagProps(value) {
 function toggleCartPanel() {
   const panel = document.getElementById("cart-panel");
   const backdrop = document.getElementById("cart-backdrop");
+  const cartButton = document.querySelector('[aria-controls="cart-panel"]');
   if (!panel) return;
 
   const isOpen = !panel.classList.contains("translate-x-full");
 
   if (isOpen) {
+    if (panel.contains(document.activeElement)) {
+      if (cartButton) {
+        cartButton.focus({ preventScroll: true });
+      } else if (document.activeElement instanceof HTMLElement) {
+        document.activeElement.blur();
+      }
+    }
+    panel.setAttribute("inert", "");
+    panel.setAttribute("aria-hidden", "true");
+    if (cartButton) cartButton.setAttribute("aria-expanded", "false");
     panel.classList.add("translate-x-full");
     if (backdrop) {
       backdrop.classList.add("opacity-0");
       setTimeout(() => backdrop.classList.add("hidden"), 300);
     }
   } else {
+    panel.removeAttribute("inert");
+    panel.setAttribute("aria-hidden", "false");
+    if (cartButton) cartButton.setAttribute("aria-expanded", "true");
     if (backdrop) {
       backdrop.classList.remove("hidden");
       setTimeout(() => backdrop.classList.remove("opacity-0"), 10);
