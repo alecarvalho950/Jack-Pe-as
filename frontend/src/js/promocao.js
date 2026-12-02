@@ -29,8 +29,8 @@ async function loadInitialData() {
     try {
         const token = localStorage.getItem('admin_token');
         const [resPromos, resProds, resCats] = await Promise.all([
-            fetch(`${API_BASE_URL}/api/promotions`, { headers: { 'Authorization': `Bearer ${token}` } }),
-            fetch(`${API_BASE_URL}/api/products?limit=9999`),
+            fetch(`${API_BASE_URL}/api/admin/promotions`, { headers: { 'Authorization': `Bearer ${token}` } }),
+            fetch(`${API_BASE_URL}/api/admin/products?limit=9999`, { headers: { 'Authorization': `Bearer ${token}` } }),
             fetch(`${API_BASE_URL}/api/categories`)
         ]);
 

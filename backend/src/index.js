@@ -5,6 +5,7 @@ require('dotenv').config();
 const mongoose = require('mongoose');
 const jwt      = require('jsonwebtoken');
 const axios    = require('axios');
+const crypto   = require('crypto');
 
 const app  = express();
 const PORT = process.env.PORT || 3000;
@@ -189,6 +190,79 @@ const Promotion = mongoose.model('Promotion', promotionSchema);
 // ============================================================
 // FUNÇÕES AUXILIARES
 // ============================================================
+
+function createCatalogPublicId(kind, value) {
+    const secret = process.env.PUBLIC_ID_SECRET || process.env.JWT_SECRET;
+    if (!secret) throw new Error("PUBLIC_ID_SECRET ou JWT_SECRET precisa estar configurado.");
+    const digest = crypto.createHmac('sha256', secret).update(`${kind}:${String(value)}`).digest('hex');
+    return `${kind}_${digest}`;
+}
+
+function normalizeCatalogStore(value) {
+    if (!value) return null;
+    const normalized = String(value).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[\s_-]/g, '');
+    return ({ saoroque: 'SaoRoque', cotia: 'Cotia', ibiuna: 'Ibiuna' })[normalized] || null;
+}
+
+function sanitizeStoreStock(stock = {}, storeKey = null) {
+    if (!storeKey) return {};
+    return { [storeKey]: stock?.[storeKey] ?? 0 };
+}
+
+function sanitizeProductForCatalog(product, storeKey = null) {
+    const data = product?.toObject ? product.toObject({ flattenMaps: true }) : product;
+    if (!data) return null;
+    const productId = createCatalogPublicId('product', data._id || data.id);
+    const attributes = data.attributes instanceof Map
+        ? Object.fromEntries(data.attributes.entries())
+        : data.attributes || {};
+
+    return {
+        id: productId,
+        name: data.name,
+        price: data.price,
+        stock_by_store: sanitizeStoreStock(data.stock_by_store, storeKey),
+        category: data.category,
+        subcategory: data.subcategory,
+        hasVariations: data.hasVariations,
+        variations: (data.variations || []).map((variation, index) => ({
+            id: createCatalogPublicId('variant', variation.blingId || variation._id || `${data._id || data.id}:${index}`),
+            name: variation.name,
+            price: variation.price,
+            stock_by_store: sanitizeStoreStock(variation.stock_by_store, storeKey),
+            type: variation.type,
+            value: variation.value
+        })),
+        attributes
+    };
+}
+
+function sanitizePromotionForCatalog(promotion) {
+    const data = promotion?.toObject ? promotion.toObject() : promotion;
+    return {
+        id: createCatalogPublicId('promotion', data._id || data.id),
+        title: data.title,
+        type: data.type,
+        startDate: data.startDate,
+        endDate: data.endDate,
+        status: data.status,
+        items: (data.items || []).map(item => ({
+            productId: createCatalogPublicId('product', item.productId),
+            variantBlingId: item.variantBlingId
+                ? createCatalogPublicId('variant', item.variantBlingId)
+                : null,
+            name: item.name,
+            originalPrice: item.originalPrice,
+            promoPrice: item.promoPrice,
+            isVariation: item.isVariation
+        }))
+    };
+}
+
+function emitCatalogProductUpdate(product) {
+    const sanitizedProduct = sanitizeProductForCatalog(product);
+    if (sanitizedProduct) io.emit('product_updated', { product: sanitizedProduct });
+}
 
 function mapStoreKey(depositNameOrId) {
     if (!depositNameOrId) return null;
@@ -726,7 +800,7 @@ async function processStockWebhook(data) {
         console.log(`✅ Produto localizado no banco: "${produto.name}" (Possui Variações: ${produto.hasVariations})`);
 
         let isVariation = false;
-        let variantId = null;
+        let variantBlingId = null;
         let updatedStockByStore = null;
 
         // Se o produto localizado trabalha com variações
@@ -751,7 +825,7 @@ async function processStockWebhook(data) {
                 
                 // Guarda os dados para enviar no socket depois do .save()
                 isVariation = true;
-                variantId = produto.variations[varIdx]._id ? produto.variations[varIdx]._id.toString() : null;
+                variantBlingId = produto.variations[varIdx].blingId || null;
                 updatedStockByStore = produto.variations[varIdx].stock_by_store;
 
                 console.log(`✅ Estoque da variação atualizado em ${storeKey} para: ${saldo}`);
@@ -784,11 +858,13 @@ async function processStockWebhook(data) {
         const ioInstance = typeof io !== 'undefined' ? io : (typeof global.io !== 'undefined' ? global.io : null);
         if (ioInstance && updatedStockByStore) {
             ioInstance.emit("product_stock_updated", {
-                productId: produto._id.toString(),
-                isVariation: isVariation,
-                variantId: variantId,
-                variantBlingId: blingId ? blingId.toString() : null,
-                stock_by_store: updatedStockByStore
+                productId: createCatalogPublicId('product', produto._id),
+                isVariation,
+                variantId: isVariation && variantBlingId
+                    ? createCatalogPublicId('variant', variantBlingId)
+                    : null,
+                storeKey,
+                stock: updatedStockByStore[storeKey] ?? 0
             });
             console.log(`⚡ [SOCKET] Evento de real-time enviado! (Variação: ${isVariation})`);
         }
@@ -890,7 +966,7 @@ async function processProductWebhook(data) {
                 if (typeof io !== 'undefined') {
                     const paiCompleto = await Product.findOne({ blingId: idPaiBling });
                     if (paiCompleto) {
-                        io.emit('product_updated', { product: paiCompleto });
+                        emitCatalogProductUpdate(paiCompleto);
                     }
                 }
             } else {
@@ -898,8 +974,10 @@ async function processProductWebhook(data) {
                 if (deletado) {
                     console.log(`🗑️ [SUCESSO] Produto principal/simples "${deletado.name}" removido do MongoDB.`);
                     if (typeof io !== 'undefined') {
-                        io.emit('product_deleted', { blingId: blingId });
-                        console.log(`⚡ [SOCKET] Evento product_deleted enviado para o Bling ID: ${blingId}`);
+                        io.emit('product_deleted', {
+                            productId: createCatalogPublicId('product', deletado._id)
+                        });
+                        console.log("⚡ [SOCKET] Evento product_deleted enviado para o catálogo.");
                     }
                 }
             }
@@ -981,7 +1059,7 @@ async function processProductWebhook(data) {
             if (typeof io !== 'undefined') {
                 const paiCompleto = await Product.findOne({ blingId: String(idPaiBling) }).lean();
                 if (paiCompleto) {
-                    io.emit('product_updated', { product: paiCompleto });
+                    emitCatalogProductUpdate(paiCompleto);
                     console.log(`⚡ [SOCKET] Enviado catálogo com ${paiCompleto.variations?.length} variações ativas.`);
                 }
             }
@@ -1060,7 +1138,7 @@ async function processProductWebhook(data) {
                 } else {
                     console.log(`📦 Enviando produto simples com estoque consolidado: "${produtoCompleto.name}"`);
                 }
-                io.emit('product_updated', { product: produtoCompleto });
+                emitCatalogProductUpdate(produtoCompleto);
                 console.log("⚡ [SOCKET] Evento product_updated enviado com dados consolidados!");
             }
         }
@@ -1077,11 +1155,29 @@ async function processProductDeleteWebhook(blingId) {
 
         console.log(`🔍 [AUDITORIA EXCLUSÃO] Tentando remover identificador do Bling: ${idString}`);
 
+        const paiComVariacao = await Product.findOne({ "variations.blingId": idString });
         const produtoPaiDeletado = await Product.findOneAndDelete({ blingId: idString });
 
         if (produtoPaiDeletado) {
             console.log(`🗑️ [SUCESSO EXCLUSÃO] O produto principal "${produtoPaiDeletado.name}" foi removido do MongoDB.`);
-            if (typeof io !== 'undefined') io.emit('product_deleted', { blingId: idString });
+            if (paiComVariacao) {
+                paiComVariacao.variations = paiComVariacao.variations.filter(
+                    variation => String(variation.blingId) !== idString
+                );
+                paiComVariacao.stock_by_store = {
+                    SaoRoque: paiComVariacao.variations.reduce((total, variation) => total + (variation.stock_by_store?.SaoRoque ?? 0), 0),
+                    Cotia: paiComVariacao.variations.reduce((total, variation) => total + (variation.stock_by_store?.Cotia ?? 0), 0),
+                    Ibiuna: paiComVariacao.variations.reduce((total, variation) => total + (variation.stock_by_store?.Ibiuna ?? 0), 0)
+                };
+                paiComVariacao.updatedAt = new Date();
+                await paiComVariacao.save();
+                if (typeof io !== 'undefined') emitCatalogProductUpdate(paiComVariacao);
+            }
+            if (typeof io !== 'undefined') {
+                io.emit('product_deleted', {
+                    productId: createCatalogPublicId('product', produtoPaiDeletado._id)
+                });
+            }
             return;
         }
 
@@ -1097,7 +1193,7 @@ async function processProductDeleteWebhook(blingId) {
 
         if (paiDaVariacao) {
             console.log(`🗑️ [SUCESSO EXCLUSÃO] Variação filha removida com sucesso de "${paiDaVariacao.name}".`);
-            if (typeof io !== 'undefined') io.emit('product_updated', { product: paiDaVariacao });
+            if (typeof io !== 'undefined') emitCatalogProductUpdate(paiDaVariacao);
             return;
         }
 
@@ -1212,9 +1308,20 @@ async function restorePromotionPrices(promo) {
 app.get('/api/promotions', async (req, res) => {
     try {
         const promos = await Promotion.find().sort({ createdAt: -1 });
+        res.json(promos.map(sanitizePromotionForCatalog));
+    } catch (err) {
+        console.error("❌ Erro ao carregar promoções públicas:", err);
+        res.status(500).json({ message: "Erro ao carregar promoções." });
+    }
+});
+
+app.get('/api/admin/promotions', verifyToken, async (req, res) => {
+    try {
+        const promos = await Promotion.find().sort({ createdAt: -1 });
         res.json(promos);
     } catch (err) {
-        res.status(500).json({ error: err.message });
+        console.error("❌ Erro ao carregar promoções administrativas:", err);
+        res.status(500).json({ message: "Erro ao carregar promoções." });
     }
 });
 
@@ -1222,7 +1329,7 @@ app.post('/api/promotions', verifyToken, async (req, res) => {
     try {
         const promo = new Promotion(req.body);
         await promo.save();
-        if (typeof global.io !== 'undefined') global.io.emit('promotions_updated', { promotionId: String(promo._id), status: promo.status });
+        if (typeof global.io !== 'undefined') global.io.emit('promotions_updated');
         res.status(201).json(promo);
     } catch (err) {
         res.status(400).json({ error: err.message });
@@ -1235,7 +1342,7 @@ app.put('/api/promotions/:id', verifyToken, async (req, res) => {
         if (req.body.status === 'finalizada' || req.body.status === 'cancelada') {
             await restorePromotionPrices(updated);
         }
-        if (typeof global.io !== 'undefined') global.io.emit('promotions_updated', { promotionId: String(updated?._id || req.params.id), status: updated?.status });
+        if (typeof global.io !== 'undefined') global.io.emit('promotions_updated');
         res.json(updated);
     } catch (err) {
         res.status(400).json({ error: err.message });
@@ -1247,7 +1354,7 @@ app.patch('/api/promotions/:id/cancel', verifyToken, async (req, res) => {
         const promo = await Promotion.findByIdAndUpdate(req.params.id, { status: 'cancelada' }, { new: true });
         if (promo) await restorePromotionPrices(promo);
         if (typeof global.io !== 'undefined') {
-            global.io.emit('promotions_updated', { promotionId: String(promo?._id || req.params.id), status: 'cancelada' });
+            global.io.emit('promotions_updated');
         }
         res.json(promo);
     } catch (err) {
@@ -1466,6 +1573,10 @@ app.get('/api/admin/sincronizar-bling', async (req, res) => {
 
 app.get('/api/products', async (req, res) => {
     try {
+        const storeKey = req.query.store === undefined ? null : normalizeCatalogStore(req.query.store);
+        if (req.query.store !== undefined && !storeKey) {
+            return res.status(400).json({ message: "Loja inválida." });
+        }
         const { page = 1, limit = 25, search, category, subcategory } = req.query;
         const skip  = (parseInt(page) - 1) * parseInt(limit);
         const query = {};
@@ -1473,16 +1584,43 @@ app.get('/api/products', async (req, res) => {
         if (subcategory) query.subcategory = subcategory;
         if (search) {
             const term = search.trim();
-            query.$or  = [{ name: { $regex: term, $options: 'i' } }, { sku: term }];
+            query.name = { $regex: term, $options: 'i' };
         }
         const [products, total] = await Promise.all([
             Product.find(query).sort({ blingId: -1 }).skip(skip).limit(parseInt(limit)).lean(),
             Product.countDocuments(query)
         ]);
-        res.json({ products, total, pages: Math.ceil(total / limit), currentPage: parseInt(page) });
+        res.json({
+            products: products.map(product => sanitizeProductForCatalog(product, storeKey)),
+            total,
+            pages: Math.ceil(total / parseInt(limit)),
+            currentPage: parseInt(page)
+        });
     } catch (error) {
         console.error("❌ ERRO CRÍTICO NA ROTA /api/products:", error);
-        res.status(500).json({ message: "Erro ao carregar produtos", error: error.message });
+        res.status(500).json({ message: "Erro ao carregar produtos." });
+    }
+});
+
+app.get('/api/admin/products', verifyToken, async (req, res) => {
+    try {
+        const { page = 1, limit = 25, search, category, subcategory } = req.query;
+        const skip = (parseInt(page) - 1) * parseInt(limit);
+        const query = {};
+        if (category) query.category = category;
+        if (subcategory) query.subcategory = subcategory;
+        if (search) {
+            const term = search.trim();
+            query.$or = [{ name: { $regex: term, $options: 'i' } }, { sku: term }];
+        }
+        const [products, total] = await Promise.all([
+            Product.find(query).sort({ blingId: -1 }).skip(skip).limit(parseInt(limit)).lean(),
+            Product.countDocuments(query)
+        ]);
+        res.json({ products, total, pages: Math.ceil(total / parseInt(limit)), currentPage: parseInt(page) });
+    } catch (error) {
+        console.error("❌ Erro na rota administrativa de produtos:", error);
+        res.status(500).json({ message: "Erro ao carregar produtos." });
     }
 });
 

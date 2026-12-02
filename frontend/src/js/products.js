@@ -44,16 +44,17 @@ async function loadInitialData(page = 1) {
     }
 
     try {
-        const url = new URL(`${API_BASE_URL}/api/products`);
+        const url = new URL(`${API_BASE_URL}/api/admin/products`);
         url.searchParams.append('page', page);
         url.searchParams.append('limit', itemsPerPage);
         if (term) url.searchParams.append('search', term);
         if (cat)  url.searchParams.append('category', cat);
         if (sub)  url.searchParams.append('subcategory', sub);
 
+        const token = localStorage.getItem('admin_token');
         const [resCat, resProd, resAttr] = await Promise.all([
             fetch(`${API_BASE_URL}/api/categories`),
-            fetch(url),
+            fetch(url, { headers: { 'Authorization': `Bearer ${token}` } }),
             fetch(`${API_BASE_URL}/api/attributes`)
         ]);
 

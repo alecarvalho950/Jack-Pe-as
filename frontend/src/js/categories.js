@@ -27,7 +27,7 @@ async function loadCategoriesList() {
 
         const [resCat, resProd] = await Promise.all([
             fetch(`${API_BASE_URL}/api/categories`),
-            fetch(`${API_BASE_URL}/api/products?limit=99999`, { headers }) 
+            fetch(`${API_BASE_URL}/api/admin/products?limit=99999`, { headers })
         ]);
         
         const categories = await resCat.json();

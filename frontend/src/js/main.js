@@ -128,7 +128,7 @@ function getTotalStock(p) {
 
 function getPromoProducts(promo) {
   const ids = new Set((promo.items || []).map((i) => String(i.productId)));
-  return allProducts.filter((p) => ids.has(String(p._id || p.id)));
+  return allProducts.filter((p) => ids.has(String(p.id)));
 }
 
 function getPromoMaxDiscount(promo) {
@@ -218,14 +218,14 @@ function getPromotionalInfo(productId, variantBlingId = null, defaultPrice = 0, 
 
 function getProductParentPromoInfo(p, preferredPromo = null) {
   if (!p.hasVariations || !p.variations?.length) return null;
-  const productId = p._id || p.id;
+  const productId = p.id;
 
   const rows = p.variations.map((v) => {
     const price = getVariationCatalogPrice(v, p);
     return {
       price,
       stock: getVariationStock(v),
-      promo: getPromotionalInfo(productId, v.blingId, price, preferredPromo),
+      promo: getPromotionalInfo(productId, v.id, price, preferredPromo),
     };
   });
 
@@ -267,6 +267,9 @@ async function init() {
   showLocalLoading();
 
   try {
+    const savedStore = localStorage.getItem("jack_pecas_preferred_store");
+    const initialStore = savedStore && STORE_CONTACTS[savedStore] ? savedStore : "São Roque";
+    const initialStoreKey = STORE_SCHEMA_KEYS[initialStore];
     const searchInput = document.getElementById("public-search");
     if (searchInput) searchInput.addEventListener("input", handleSearch);
 
@@ -277,7 +280,7 @@ async function init() {
 
     const [resCat, resProd, resAttr, resPromo] = await Promise.all([
       fetch(`${API_BASE_URL}/api/categories`, fetchOptions),
-      fetch(`${API_BASE_URL}/api/products?limit=9999`, fetchOptions),
+      fetch(`${API_BASE_URL}/api/products?limit=9999&store=${encodeURIComponent(initialStoreKey)}`, fetchOptions),
       fetch(`${API_BASE_URL}/api/attributes`, fetchOptions),
       fetch(`${API_BASE_URL}/api/promotions`, fetchOptions).catch(() => null)
     ]);
@@ -327,7 +330,7 @@ async function init() {
       });
 
       socket.on("product_deleted", (data) => {
-        handleSocketProductDelete(data.blingId);
+        handleSocketProductDelete(data.productId);
       });
 
       socket.on("promotions_updated", async () => {
@@ -350,7 +353,6 @@ async function init() {
       });
     }
 
-    const savedStore = localStorage.getItem("jack_pecas_preferred_store");
     if (savedStore && STORE_CONTACTS[savedStore]) {
       activeStore = savedStore;
       updateStoreLabel(activeStore);
@@ -380,20 +382,36 @@ async function init() {
 ────────────────────────────────────────── */
 
 function handleSocketProductUpdate(updatedProduct) {
-  if (!updatedProduct) return;
-  const productId = updatedProduct._id || updatedProduct.id;
+  if (!updatedProduct?.id) return;
+  const productId = updatedProduct.id;
+  const existingIndex = allProducts.findIndex(p => String(p.id) === String(productId));
+  const existingProduct = existingIndex === -1 ? null : allProducts[existingIndex];
+
+  updatedProduct = {
+    ...updatedProduct,
+    stock_by_store: existingProduct?.stock_by_store || {},
+    variations: (updatedProduct.variations || []).map(variation => {
+      const existingVariation = existingProduct?.variations?.find(
+        current => String(current.id) === String(variation.id)
+      );
+      return {
+        ...variation,
+        stock_by_store: existingVariation?.stock_by_store || {}
+      };
+    })
+  };
 
   const status = updatedProduct.situacao || updatedProduct.status || "";
   const isInactive = String(status).toLowerCase().startsWith("i") || String(status).toLowerCase().startsWith("e") || updatedProduct.action === "delete";
 
   if (isInactive) {
     if (typeof allProducts !== 'undefined' && Array.isArray(allProducts)) {
-      allProducts = allProducts.filter(p => String(p._id || p.id) !== String(productId));
+      allProducts = allProducts.filter(p => String(p.id) !== String(productId));
     }
     
     if (typeof cart !== 'undefined' && Array.isArray(cart)) {
       const itensAntes = cart.length;
-      cart = cart.filter(item => !String(item.id).startsWith(String(productId)));
+      cart = cart.filter(item => item.id !== productId && !String(item.id).startsWith(`${productId}-`));
       if (cart.length < itensAntes) {
         mostrarAvisoCarrinho(`Um produto que estava no seu carrinho foi inativado e removido.`);
         if (typeof updateCartUI === 'function') updateCartUI();
@@ -403,7 +421,7 @@ function handleSocketProductUpdate(updatedProduct) {
     return; 
   }
 
-  const idx = allProducts.findIndex(p => String(p._id || p.id) === String(productId));
+  const idx = existingIndex;
   if (idx !== -1) {
     allProducts[idx] = updatedProduct;
   } else {
@@ -414,32 +432,19 @@ function handleSocketProductUpdate(updatedProduct) {
   render();
 }
 
-function handleSocketProductDelete(blingId) {
-  if (!blingId) return;
-  let mongoIdsToRemove = [];
+function handleSocketProductDelete(productId) {
+  if (!productId) return;
 
   if (typeof allProducts !== 'undefined' && Array.isArray(allProducts)) {
-    allProducts = allProducts.filter(p => {
-      if (String(p.blingId) === String(blingId)) {
-        mongoIdsToRemove.push(String(p._id || p.id));
-        return false;
-      }
-      if (p.variations) {
-        p.variations = p.variations.filter(v => String(v.blingId) !== String(blingId));
-        if (p.variations.length === 0 && p.hasVariations) {
-          mongoIdsToRemove.push(String(p._id || p.id));
-          return false; 
-        }
-      }
-      return true;
-    });
+    allProducts = allProducts.filter(p => String(p.id) !== String(productId));
   }
 
-  if (typeof cart !== 'undefined' && Array.isArray(cart) && mongoIdsToRemove.length > 0) {
-    cart = cart.filter(item => {
-      const itemBaseMongoId = String(item.id).split('-')[0];
-      return !mongoIdsToRemove.includes(itemBaseMongoId);
-    });
+  if (typeof cart !== 'undefined' && Array.isArray(cart)) {
+    const cartLength = cart.length;
+    cart = cart.filter(item => item.id !== productId && !String(item.id).startsWith(`${productId}-`));
+    if (cart.length !== cartLength) {
+      mostrarAvisoCarrinho("Um produto que estava no seu carrinho foi removido do catálogo.");
+    }
     if (typeof updateCartUI === 'function') updateCartUI();
   }
 
@@ -448,26 +453,25 @@ function handleSocketProductDelete(blingId) {
 
 function handleSocketStockUpdate(data) {
   if (!data || !data.productId) return;
-  const targetProduct = allProducts.find(p => 
-    String(p._id || p.id) === String(data.productId) || String(p.blingId) === String(data.productId)
-  );
+  const storeKey = STORE_SCHEMA_KEYS[activeStore] || "SaoRoque";
+  if (data.storeKey !== storeKey) return;
+
+  const targetProduct = allProducts.find(p => String(p.id) === String(data.productId));
   if (!targetProduct) return;
 
-  const storeKey = STORE_SCHEMA_KEYS[activeStore] || "SaoRoque";
+  const newStock = Number(data.stock) || 0;
   
   if (data.isVariation && targetProduct.variations) {
-    const vIdx = targetProduct.variations.findIndex(v => String(v.blingId) === String(data.variantBlingId));
+    const vIdx = targetProduct.variations.findIndex(v => String(v.id) === String(data.variantId));
     if (vIdx !== -1) {
-      targetProduct.variations[vIdx].stock_by_store = data.stock_by_store;
-      const newStock = data.stock_by_store[storeKey] || 0;
+      targetProduct.variations[vIdx].stock_by_store = { [storeKey]: newStock };
       const varName = targetProduct.variations[vIdx].name;
-      const cartId = `${targetProduct._id || targetProduct.id}-${targetProduct.variations[vIdx].blingId}`;
+      const cartId = `${targetProduct.id}-${targetProduct.variations[vIdx].id}`;
       verificarLimitesCarrinhoRealTime(cartId, newStock, varName);
     }
   } else {
-    targetProduct.stock_by_store = data.stock_by_store;
-    const newStock = data.stock_by_store[storeKey] || 0;
-    verificarLimitesCarrinhoRealTime(targetProduct._id || targetProduct.id, newStock, targetProduct.name);
+    targetProduct.stock_by_store = { [storeKey]: newStock };
+    verificarLimitesCarrinhoRealTime(targetProduct.id, newStock, targetProduct.name);
   }
 
   render(); 
@@ -487,7 +491,7 @@ function atualizarDadosCarrinhoRealTime(productId, updatedProduct) {
       if (updatedProduct.hasVariations && updatedProduct.variations) {
         const parts = String(item.id).split('-');
         const varBlingId = parts[1]; 
-        const matchedVar = updatedProduct.variations.find(v => String(v.blingId) === String(varBlingId));
+        const matchedVar = updatedProduct.variations.find(v => String(v.id) === String(varBlingId));
         if (matchedVar) {
           item.name = matchedVar.name;
           item.price = getVariationCatalogPrice(matchedVar, updatedProduct);
@@ -615,6 +619,18 @@ function closeStoreSelector() {
   setTimeout(() => backdrop.classList.add("hidden"), 300);
 }
 
+async function fetchCatalogProductsForStore(storeName) {
+  const storeKey = STORE_SCHEMA_KEYS[storeName] || "SaoRoque";
+  const response = await fetch(
+    `https://api.jackpecas.com.br/api/products?limit=9999&store=${encodeURIComponent(storeKey)}`
+  );
+  if (!response.ok) throw new Error(`Falha ao carregar o catálogo da loja ${storeName}.`);
+
+  const data = await response.json();
+  if (!Array.isArray(data.products)) throw new Error("Resposta inválida ao carregar o catálogo.");
+  return data.products;
+}
+
 async function sendAnalyticsEvent(type, location) {
   try {
     const API_BASE_URL = "https://jack-pecas-backend.onrender.com";
@@ -628,16 +644,30 @@ async function sendAnalyticsEvent(type, location) {
   }
 }
 
-function selectStore(storeName) {
-  if (cart.length > 0 && activeStore && activeStore !== storeName) {
+async function selectStore(storeName) {
+  const storeChanged = activeStore !== storeName;
+  const shouldClearCart = cart.length > 0 && activeStore && storeChanged;
+  if (shouldClearCart) {
     const ok = confirm(
       `Ao mudar para ${storeName}, o carrinho atual (${activeStore}) será esvaziado. Deseja continuar?`,
     );
     if (!ok) return;
-    cart = [];
   }
 
+  let nextProducts = null;
+  if (storeChanged) {
+    try {
+      nextProducts = await fetchCatalogProductsForStore(storeName);
+    } catch (error) {
+      console.error("Erro ao trocar o estoque da loja ativa:", error);
+      alert("Não foi possível carregar o estoque desta loja. Tente novamente.");
+      return;
+    }
+  }
+
+  if (shouldClearCart) cart = [];
   activeStore = storeName;
+  if (nextProducts) allProducts = nextProducts;
   localStorage.setItem("jack_pecas_preferred_store", storeName);
   updateStoreBadgesUI();
   updateStoreLabel(storeName);
@@ -720,11 +750,11 @@ function applySort(list) {
       if (prod.hasVariations && prod.variations?.length > 0) {
         return Math.min(...prod.variations.map(v => {
           const variationPrice = getVariationCatalogPrice(v, prod);
-          const promoInfo = getPromotionalInfo(prod._id || prod.id, v.blingId, variationPrice);
+          const promoInfo = getPromotionalInfo(prod.id, v.id, variationPrice);
           return promoInfo ? promoInfo.promoPrice : variationPrice;
         }));
       }
-      const promoInfo = getPromotionalInfo(prod._id || prod.id, null, prod.price || 0);
+      const promoInfo = getPromotionalInfo(prod.id, null, prod.price || 0);
       return promoInfo ? promoInfo.promoPrice : (prod.price || 0);
     };
     
@@ -1168,7 +1198,7 @@ function render() {
     }
 
     if (isPromoView) {
-      if (!promoProductIds || !promoProductIds.has(String(p._id || p.id))) return false;
+      if (!promoProductIds || !promoProductIds.has(String(p.id))) return false;
     }
 
     const matchesCat = activeCat ? p.category === activeCat : true;
@@ -1332,7 +1362,7 @@ function renderCard(p, targetPromo = null) {
 
   const hasVars = p.hasVariations && p.variations?.length > 0;
   const lojaAtual = activeStore || "Geral";
-  const productId = p._id || p.id;
+  const productId = p.id;
   const isFlashPromo = targetPromo?.type === "flash";
   const isStandardPromo = targetPromo && !isFlashPromo;
 
@@ -1442,7 +1472,7 @@ function renderCard(p, targetPromo = null) {
       v,
       basePrice,
       stock: getVariationStock(v),
-      promo: getPromotionalInfo(productId, v.blingId, basePrice, targetPromo),
+      promo: getPromotionalInfo(productId, v.id, basePrice, targetPromo),
     };
   });
 
@@ -1465,7 +1495,7 @@ function renderCard(p, targetPromo = null) {
   const variationsHTML = sortedRows
     .map(({ v, basePrice, stock: vStock, promo: vPromoInfo }) => {
       const isVOOS = vStock <= 0;
-      const varId = `${productId}-${v.blingId}`;
+      const varId = `${productId}-${v.id}`;
       const alreadyInCart = isInCart(varId);
       const varFullName = `${p.name} (${v.type}: ${v.value})`;
       const vStyleClasses = isVOOS
@@ -1764,18 +1794,18 @@ function getCartItemIdentity(itemId) {
   const normalizedId = String(itemId);
   const product = allProducts
     .filter((candidate) => {
-      const productId = String(candidate._id || candidate.id);
+      const productId = String(candidate.id);
       return normalizedId === productId || normalizedId.startsWith(`${productId}-`);
     })
-    .sort((a, b) => String(b._id || b.id).length - String(a._id || a.id).length)[0];
+    .sort((a, b) => String(b.id).length - String(a.id).length)[0];
 
   if (product) {
-    const productId = String(product._id || product.id);
+    const productId = String(product.id);
     const variantBlingId = normalizedId === productId
       ? null
       : normalizedId.slice(productId.length + 1);
     const variation = variantBlingId
-      ? product.variations?.find((candidate) => String(candidate.blingId) === variantBlingId)
+      ? product.variations?.find((candidate) => String(candidate.id) === variantBlingId)
       : null;
     return { productId, variantBlingId, product, variation };
   }
