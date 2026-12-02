@@ -260,78 +260,7 @@ function getProductParentPromoInfo(p, preferredPromo = null) {
    INIT & FETCH
 ────────────────────────────────────────── */
 
-const BLACK_FRIDAY_START = new Date("2026-11-27T00:00:00").getTime();
-
-function updateBlackFridayHeader(now = Date.now()) {
-  const heroHeader = document.getElementById("hero-banner");
-  const blackFridayHeader = document.getElementById("hero-banner-black-friday");
-  if (!heroHeader || !blackFridayHeader) return;
-
-  const showBlackFriday = now >= BLACK_FRIDAY_START;
-  const isBlackFridayVisible = !blackFridayHeader.classList.contains("hidden");
-  if (showBlackFriday === isBlackFridayVisible) return;
-
-  const currentSearch = document.getElementById("public-search");
-  const nextHeader = showBlackFriday ? blackFridayHeader : heroHeader;
-  const nextSearch = nextHeader.querySelector('input[type="text"]');
-  if (currentSearch && nextSearch && currentSearch !== nextSearch) {
-    const searchValue = currentSearch.value;
-    currentSearch.id = "inactive-public-search";
-    nextSearch.id = "public-search";
-    currentSearch.id = "legacy-public-search";
-    nextSearch.value = searchValue;
-  }
-
-  heroHeader.classList.toggle("hidden", showBlackFriday);
-  blackFridayHeader.classList.toggle("hidden", !showBlackFriday);
-}
-
-function startBlackFridayCountdown() {
-  const targetDate = BLACK_FRIDAY_START;
-  let countdownInterval = null;
-
-  const updateTimer = () => {
-    const now = Date.now();
-    updateBlackFridayHeader(now);
-    const difference = targetDate - now;
-    const elements = {
-      days: document.getElementById("cd-days"),
-      hours: document.getElementById("cd-hours"),
-      minutes: document.getElementById("cd-minutes"),
-      seconds: document.getElementById("cd-seconds"),
-    };
-
-    if (difference <= 0) {
-      Object.values(elements).forEach((element) => {
-        if (element) element.textContent = "00";
-      });
-      if (countdownInterval) clearInterval(countdownInterval);
-      return;
-    }
-
-    const values = {
-      days: Math.floor(difference / (1000 * 60 * 60 * 24)),
-      hours: Math.floor((difference % (1000 * 60 * 60 * 24)) / (1000 * 60 * 60)),
-      minutes: Math.floor((difference % (1000 * 60 * 60)) / (1000 * 60)),
-      seconds: Math.floor((difference % (1000 * 60)) / 1000),
-    };
-
-    Object.entries(values).forEach(([unit, value]) => {
-      const element = elements[unit];
-      if (element) element.textContent = String(value).padStart(2, "0");
-    });
-  };
-
-  updateTimer();
-  if (targetDate > Date.now()) {
-    countdownInterval = setInterval(updateTimer, 1000);
-  }
-}
-
 async function init() {
-  updateBlackFridayHeader();
-  startBlackFridayCountdown();
-
   const API_BASE_URL = "https://api.jackpecas.com.br";
   const overlay = document.getElementById("loading-overlay");
 
