@@ -1229,11 +1229,32 @@ const verifyToken = (req, res, next) => {
     }
 };
 
+const verifyCronSecret = (req, res, next) => {
+    const expectedSecret = process.env.CRON_SYNC_SECRET;
+    if (!expectedSecret) {
+        console.error("CRON_SYNC_SECRET não configurado; endpoint de sincronização desabilitado.");
+        return res.status(503).json({ message: "Sincronização automática indisponível." });
+    }
+
+    const providedSecret = req.get('x-cron-secret');
+    if (typeof providedSecret !== 'string') {
+        return res.status(401).json({ message: "Não autorizado." });
+    }
+
+    const expectedBuffer = Buffer.from(expectedSecret);
+    const providedBuffer = Buffer.from(providedSecret);
+    if (expectedBuffer.length !== providedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, providedBuffer)) {
+        return res.status(401).json({ message: "Não autorizado." });
+    }
+
+    next();
+};
+
 // ============================================================
 // ROTAS DE CRON E TRIGGER MANUAL
 // ============================================================
 
-app.get('/api/cron/sync', async (req, res) => {
+app.get('/api/cron/sync', verifyCronSecret, async (req, res) => {
     if (isSyncing) return res.status(200).json({ success: true, message: "Sync já em andamento." });
     res.status(202).json({ success: true, message: "Sync iniciada em segundo plano." });
     syncProductsFromBling();
@@ -1499,75 +1520,6 @@ app.post('/api/webhooks/bling', (req, res) => {
 });
 
 // ============================================================
-// ROTA ADMINISTRATIVA: SINCRONIZAÇÃO EM MASSA (RETROATIVA)
-// ============================================================
-app.get('/api/admin/sincronizar-bling', async (req, res) => {
-    try {
-        console.log("🚀 [CARGA INICIAL] Iniciando busca de produtos antigos no Bling...");
-        
-        // Configuração oficial para a API v3 do Bling
-        const configBling = {
-            method: 'get',
-            url: 'https://www.bling.com.br/Api/v3/produtos?pagina=1&limite=100',
-            headers: { 
-                // Certifique-se de que a variável BLING_ACCESS_TOKEN está no seu arquivo .env
-                'Authorization': `Bearer ${process.env.BLING_ACCESS_TOKEN}` 
-            }
-        };
-
-        const response = await blingRequest(configBling);
-        const produtosBling = response.data?.data || [];
-
-        console.log(`📦 Encontrados ${produtosBling.length} produtos na primeira página do Bling.`);
-
-        let criados = 0;
-        let atualizados = 0;
-
-        for (const prod of produtosBling) {
-            const blingId = String(prod.id);
-            
-            // Procura se o produto já existe no banco
-            let existente = await Product.findOne({ blingId });
-
-            if (!existente) {
-                // Criação do novo produto baseado nas especificações da API v3 do Bling
-                const novo = new Product({
-                    blingId: blingId,
-                    name: prod.nome,
-                    sku: prod.codigo ? String(prod.codigo).trim() : "",
-                    price: parseFloat(prod.preco) || 0,
-                    // Na API v3, formato 'V' indica produto com variações
-                    hasVariations: prod.formato === "V", 
-                    stock_by_store: { SaoRoque: 0, Cotia: 0, Ibiuna: 0 },
-                    variations: []
-                });
-                await novo.save();
-                criados++;
-            } else {
-                // Se já existe, mantém atualizado o nome e preço
-                existente.name = prod.nome;
-                existente.price = parseFloat(prod.preco) || existente.price;
-                await existente.save();
-                atualizados++;
-            }
-        }
-
-        // 🎯 RETORNO CORRIGIDO (Sem o espaço na chave)
-        return res.status(200).json({
-            status: "Sucesso",
-            mensagem: "Sincronização concluída com os dados da página 1.",
-            produtosProcessados: produtosBling.length,
-            novosCriadosNoBanco: criados,
-            atualizadosNoBanco: atualizados
-        });
-
-    } catch (error) {
-        console.error("❌ Erro na sincronização em massa:", error.message);
-        return res.status(500).json({ erro: error.message });
-    }
-});
-
-// ============================================================
 // ROTAS DE PRODUTOS
 // ============================================================
 
@@ -1660,7 +1612,7 @@ app.post('/api/products/batch', verifyToken, async (req, res) => {
 // DASHBOARD
 // ============================================================
 
-app.get('/api/dashboard/stats', async (req, res) => {
+app.get('/api/dashboard/stats', verifyToken, async (req, res) => {
     try {
         const { period, startDate, endDate } = req.query;
         const agora = new Date();
@@ -1766,12 +1718,27 @@ app.post('/api/analytics', async (req, res) => {
 // CATEGORIAS E ATRIBUTOS
 // ============================================================
 
-app.get('/api/attributes', async (_, res) => res.json(await Attribute.find()));
+app.get('/api/attributes', async (_, res) => {
+    const attributes = await Attribute.find().lean();
+    res.json(attributes.map(attribute => ({
+        options: (attribute.options || [])
+            .filter(option => option && typeof option === 'object' && option.name)
+            .map(option => ({ name: option.name, color: option.color }))
+    })));
+});
+app.get('/api/admin/attributes', verifyToken, async (_, res) => res.json(await Attribute.find()));
 app.post('/api/attributes',    verifyToken, async (req, res) => { const a = new Attribute(req.body); await a.save(); res.status(201).json(a); });
 app.put('/api/attributes/:id', verifyToken, async (req, res) => res.json(await Attribute.findByIdAndUpdate(req.params.id, req.body, { new: true })));
 app.delete('/api/attributes/:id', verifyToken, async (req, res) => { await Attribute.findByIdAndDelete(req.params.id); res.sendStatus(204); });
 
-app.get('/api/categories', async (_, res) => res.json(await Category.find()));
+app.get('/api/categories', async (_, res) => {
+    const categories = await Category.find().lean();
+    res.json(categories.map(category => ({
+        name: category.name,
+        subcategories: Array.isArray(category.subcategories) ? category.subcategories : []
+    })));
+});
+app.get('/api/admin/categories', verifyToken, async (_, res) => res.json(await Category.find()));
 app.post('/api/categories',    verifyToken, async (req, res) => { const c = new Category(req.body); await c.save(); res.status(201).json(c); });
 app.put('/api/categories/:id', verifyToken, async (req, res) => res.json(await Category.findByIdAndUpdate(req.params.id, req.body, { new: true })));
 app.delete('/api/categories/:id', verifyToken, async (req, res) => { await Category.findByIdAndDelete(req.params.id); res.sendStatus(204); });

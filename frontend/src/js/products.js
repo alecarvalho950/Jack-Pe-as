@@ -52,10 +52,11 @@ async function loadInitialData(page = 1) {
         if (sub)  url.searchParams.append('subcategory', sub);
 
         const token = localStorage.getItem('admin_token');
+        const headers = { 'Authorization': `Bearer ${token}` };
         const [resCat, resProd, resAttr] = await Promise.all([
-            fetch(`${API_BASE_URL}/api/categories`),
-            fetch(url, { headers: { 'Authorization': `Bearer ${token}` } }),
-            fetch(`${API_BASE_URL}/api/attributes`)
+            fetch(`${API_BASE_URL}/api/admin/categories`, { headers }),
+            fetch(url, { headers }),
+            fetch(`${API_BASE_URL}/api/admin/attributes`, { headers })
         ]);
 
         categories       = await resCat.json();

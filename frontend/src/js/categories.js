@@ -26,7 +26,7 @@ async function loadCategoriesList() {
         const headers = { 'Authorization': `Bearer ${token}` };
 
         const [resCat, resProd] = await Promise.all([
-            fetch(`${API_BASE_URL}/api/categories`),
+            fetch(`${API_BASE_URL}/api/admin/categories`, { headers }),
             fetch(`${API_BASE_URL}/api/admin/products?limit=99999`, { headers })
         ]);
         

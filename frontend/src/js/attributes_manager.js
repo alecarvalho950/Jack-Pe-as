@@ -108,7 +108,10 @@ function toggleOptionInput() {
 
 async function loadTargetCategories() {
     try {
-        const res = await fetch(`${API_BASE_URL}/api/categories`);
+        const token = localStorage.getItem('admin_token');
+        const res = await fetch(`${API_BASE_URL}/api/admin/categories`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+        });
         const cats = await res.json();
         const select = document.getElementById('attr-target-cat');
         if (!select) return;
@@ -287,9 +290,11 @@ async function loadAttributesList() {
     }
 
     try {
+        const token = localStorage.getItem('admin_token');
+        const headers = { 'Authorization': `Bearer ${token}` };
         const [resAttr, resCats] = await Promise.all([
-            fetch(`${API_BASE_URL}/api/attributes`),
-            fetch(`${API_BASE_URL}/api/categories`)
+            fetch(`${API_BASE_URL}/api/admin/attributes`, { headers }),
+            fetch(`${API_BASE_URL}/api/admin/categories`, { headers })
         ]);
         
         const attrs = await resAttr.json();

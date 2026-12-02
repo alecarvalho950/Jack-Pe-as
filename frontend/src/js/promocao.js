@@ -31,7 +31,7 @@ async function loadInitialData() {
         const [resPromos, resProds, resCats] = await Promise.all([
             fetch(`${API_BASE_URL}/api/admin/promotions`, { headers: { 'Authorization': `Bearer ${token}` } }),
             fetch(`${API_BASE_URL}/api/admin/products?limit=9999`, { headers: { 'Authorization': `Bearer ${token}` } }),
-            fetch(`${API_BASE_URL}/api/categories`)
+            fetch(`${API_BASE_URL}/api/admin/categories`, { headers: { 'Authorization': `Bearer ${token}` } })
         ]);
 
         if (resPromos.ok) promotions = await resPromos.json();
