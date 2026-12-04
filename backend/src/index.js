@@ -677,12 +677,40 @@ cron.schedule('0 3 * * *', () => {
 
 console.log("✅ Cron de backup diário agendado para as 03:00 (America/Sao_Paulo).");
 
+function getPromotionStatusForDates(startDate, endDate, now = new Date()) {
+    const startTime = new Date(startDate).getTime();
+    const endTime = new Date(endDate).getTime();
+    const nowTime = now.getTime();
+
+    if (!Number.isFinite(startTime) || !Number.isFinite(endTime)) {
+        throw new Error("Datas de vigência da promoção inválidas.");
+    }
+    if (endTime < nowTime) return 'finalizada';
+    if (startTime <= nowTime && endTime >= nowTime) return 'ativa';
+    return 'agendada';
+}
+
+async function activateDuePromotions(now) {
+    const result = await Promotion.updateMany({
+        status: { $nin: ['cancelada', 'finalizada'] },
+        startDate: { $lte: now },
+        endDate: { $gte: now }
+    }, { $set: { status: 'ativa' } });
+
+    if (result.modifiedCount > 0 && typeof global.io !== 'undefined') {
+        global.io.emit('promotions_updated', { status: 'ativa', count: result.modifiedCount });
+    }
+
+    return result.modifiedCount;
+}
+
 // Finaliza promoções expiradas e restaura os preços originais das variações.
 cron.schedule('* * * * *', async () => {
     try {
         const now = new Date();
+        await activateDuePromotions(now);
         const expired = await Promotion.find({
-            status: { $in: ['ativa', 'agendada'] },
+            status: { $nin: ['cancelada', 'finalizada'] },
             endDate: { $lt: now }
         });
 
@@ -1329,6 +1357,7 @@ async function restorePromotionPrices(promo) {
 app.get('/api/promotions', async (req, res) => {
     try {
         const now = new Date();
+        await activateDuePromotions(now);
         const promos = await Promotion.find({
             status: 'ativa',
             startDate: { $lte: now },
@@ -1353,8 +1382,11 @@ app.get('/api/admin/promotions', verifyToken, async (req, res) => {
 
 app.post('/api/promotions', verifyToken, async (req, res) => {
     try {
-        const promo = new Promotion(req.body);
+        const now = new Date();
+        const status = getPromotionStatusForDates(req.body.startDate, req.body.endDate, now);
+        const promo = new Promotion({ ...req.body, status });
         await promo.save();
+        if (status === 'finalizada') await restorePromotionPrices(promo);
         if (typeof global.io !== 'undefined') global.io.emit('promotions_updated');
         res.status(201).json(promo);
     } catch (err) {
@@ -1364,8 +1396,25 @@ app.post('/api/promotions', verifyToken, async (req, res) => {
 
 app.put('/api/promotions/:id', verifyToken, async (req, res) => {
     try {
-        const updated = await Promotion.findByIdAndUpdate(req.params.id, req.body, { new: true });
-        if (req.body.status === 'finalizada' || req.body.status === 'cancelada') {
+        const current = await Promotion.findById(req.params.id);
+        if (!current) return res.status(404).json({ message: "Promoção não encontrada." });
+
+        const updates = { ...req.body };
+        if (current.status === 'cancelada' || current.status === 'finalizada') {
+            updates.status = current.status;
+        } else if (req.body.status === 'cancelada' || req.body.status === 'finalizada') {
+            updates.status = req.body.status;
+        } else {
+            const now = new Date();
+            updates.status = getPromotionStatusForDates(
+                req.body.startDate ?? current.startDate,
+                req.body.endDate ?? current.endDate,
+                now
+            );
+        }
+
+        const updated = await Promotion.findByIdAndUpdate(req.params.id, updates, { new: true });
+        if (updated && (updated.status === 'finalizada' || updated.status === 'cancelada')) {
             await restorePromotionPrices(updated);
         }
         if (typeof global.io !== 'undefined') global.io.emit('promotions_updated');
