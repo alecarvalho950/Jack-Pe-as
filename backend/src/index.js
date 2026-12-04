@@ -1328,7 +1328,12 @@ async function restorePromotionPrices(promo) {
 
 app.get('/api/promotions', async (req, res) => {
     try {
-        const promos = await Promotion.find().sort({ createdAt: -1 });
+        const now = new Date();
+        const promos = await Promotion.find({
+            status: 'ativa',
+            startDate: { $lte: now },
+            endDate: { $gte: now }
+        }).sort({ createdAt: -1 });
         res.json(promos.map(sanitizePromotionForCatalog));
     } catch (err) {
         console.error("❌ Erro ao carregar promoções públicas:", err);
